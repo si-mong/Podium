@@ -17,5 +17,39 @@ services:
       timeout: 5s
       retries: 5
 
+  # S3 대신 쓰는 로컬 저장소 (STORAGE_BACKEND=s3 시험용, S3 호환 RustFS). 평소엔 안 뜬다:
+  #   docker compose --profile s3 up -d
+  # 콘솔: http://localhost:9001 (podium / podium-dev-secret). 버킷 podium-videos 는 s3-init 이 만든다.
+  # (MinIO 는 공식 Docker 이미지 배포를 멈춰서 쓰지 않는다.)
+  s3:
+    image: rustfs/rustfs:1.0.7
+    container_name: podium-s3
+    profiles: ["s3"]
+    environment:
+      RUSTFS_ACCESS_KEY: podium
+      RUSTFS_SECRET_KEY: podium-dev-secret
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_REGION: ap-northeast-2
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - podium_s3_data:/data
+
+  s3-init:
+    image: amazon/aws-cli:2.44.0
+    profiles: ["s3"]
+    depends_on:
+      - s3
+    environment:
+      AWS_ACCESS_KEY_ID: podium
+      AWS_SECRET_ACCESS_KEY: podium-dev-secret
+      AWS_DEFAULT_REGION: ap-northeast-2
+    # 서버가 뜰 때까지 기다렸다가 버킷을 만들고 CORS 를 건다 (운영 버킷과 같은 deploy/s3/cors.json).
+    entrypoint: ["sh", "/s3/dev-init.sh"]
+    volumes:
+      - ./deploy/s3:/s3:ro
+
 volumes:
   podium_pg_data:
+  podium_s3_data:

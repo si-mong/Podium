@@ -39,6 +39,21 @@ class Settings(BaseSettings):
 
     # Storage
     upload_dir: Path = Path("./uploads")
+    # 원본 영상을 어디에 둘지. local = upload_dir, s3 = S3 버킷 (app/services/object_store.py).
+    # 중간 파일(청크·오디오·VLM 청크)은 어느 쪽이든 upload_dir 에 둔다.
+    storage_backend: str = "local"
+    s3_bucket: str = ""
+    s3_region: str = "ap-northeast-2"
+    # MinIO 같은 S3 호환 서버로 시험할 때만 채운다. 비우면 AWS S3.
+    #   s3_endpoint_url        : 이 API 서버가 접속하는 주소 (예: http://minio:9000)
+    #   s3_public_endpoint_url : 브라우저가 접속하는 주소 — presigned URL 의 호스트가 된다 (예: http://localhost:9000)
+    s3_endpoint_url: str = ""
+    s3_public_endpoint_url: str = ""
+    # presigned URL 유효 시간. 업로드는 시작만 이 안에 하면 되고, 재생은 길게 멈춰 두는 경우를 생각해 1시간.
+    s3_upload_url_expire_sec: int = 900
+    s3_play_url_expire_sec: int = 3600
+    # 원본 영상 최대 크기. 업로드 주소를 줄 때와 업로드가 끝났을 때 둘 다 확인한다.
+    max_video_bytes: int = 2 * 1024 ** 3
 
     # External APIs
     openai_api_key: str = ""

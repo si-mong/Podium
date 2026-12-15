@@ -3,8 +3,11 @@
 흐름:
   POST /projects/{project_id}/sessions/start    -> 빈 세션 생성
   POST /sessions/{id}/chunks?chunk_index=N      -> 30초 webm 청크 업로드 (반복)
+  POST /sessions/{id}/video/upload-url          -> 원본 영상 올릴 곳 (S3 presigned PUT, 또는 mode=local)
+  POST /sessions/{id}/video/complete            -> S3 에 직접 올린 원본 영상 확인·등록
   POST /sessions/{id}/video                     -> 전체 연속 webm 업로드 (Stop 시 1회)
                                                    또는 "영상 업로드하기"로 고른 파일 (청크 없이 이것만)
+                                                   STORAGE_BACKEND=local 일 때 쓰는 경로 (s3 여도 받아서 S3 로 올림)
   POST /sessions/{id}/end                       -> 오디오 추출 + concat (전처리만 완료)
                                                    청크가 없으면(업로드 영상) 전체 영상에서 바로 오디오 추출
   POST /sessions/{id}/analyze/motion            -> STEP 2 VLM 동작 분석 (별도 호출)
@@ -14,7 +17,7 @@
                                                    /analyze/motion 을 대체)
   GET    /sessions/{id}/voice-summary           -> 세션 전체 음성 지표 (필러/반복/무음/말속도)
   GET    /sessions/{id}/script                  -> 인터랙티브 스크립트용 문장 + 무음/필러/반복 (시각 포함)
-  GET    /sessions/{id}/video                   -> 영상 스트리밍 (Range 지원)
+  GET    /sessions/{id}/video                   -> 영상 스트리밍 (Range 지원, S3 면 presigned 주소로 302)
   POST   /sessions/{id}/video/ticket            -> <video> 태그용 단기 재생 티켓
   GET    /projects/{project_id}/sessions        -> 프로젝트의 세션(회차) 목록
   GET    /sessions/{id}                         -> 메타 + 청크 목록
@@ -25,10 +28,11 @@ from __future__ import annotations
 import logging
 import mimetypes
 import re
+import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DbSession
 
@@ -56,10 +60,13 @@ from app.schemas.session import (
     ScriptResult,
     SegmentTrendResult,
     UploadResult,
+    VideoUploadComplete,
+    VideoUploadUrl,
+    VideoUploadUrlRequest,
     VoiceAnalysisResult,
     VoiceSummary,
 )
-from app.services import storage, streaming
+from app.services import object_store, storage, streaming
 from app.services.analysis_log import tracked
 
 logger = logging.getLogger(__name__)
@@ -175,19 +182,131 @@ async def upload_full_video(
     업로드 파일은 원본 확장자 그대로 저장한다 (변환하지 않음 — ffmpeg/opencv 가 mp4·mov 도 읽는다).
     """
     session = get_owned_session(db, session_id, user_id)
+    suffix = _video_suffix(file.filename)
 
-    suffix = Path(file.filename or "").suffix.lower() or ".webm"
-    if suffix not in ALLOWED_VIDEO_SUFFIXES:
-        raise HTTPException(400, f"지원하지 않는 영상 형식이에요 ({suffix}). mp4, mov, webm 파일만 올릴 수 있어요.")
-
+    # 메모리에 통째로 올리지 않고 디스크에 조금씩 쓴다 (예전엔 await file.read() 로 영상 전체를 RAM 에 올렸다).
     path = storage.full_video_path(session_id, suffix)
-    data = await file.read()
-    size = storage.write_bytes(path, data)
+    size = storage.save_upload(path, file.file)
+    if size > _settings().max_video_bytes:
+        path.unlink(missing_ok=True)
+        raise HTTPException(400, _too_large_message())
 
-    session.full_video_path = str(path.relative_to(_settings_upload_dir()))
+    # S3 모드인데 예전 프론트가 이 경로로 보낸 경우: 받은 파일을 S3 에 올린다. 로컬 파일은 분석용 사본으로 남긴다.
+    if object_store.enabled():
+        key = object_store.video_key(session_id, suffix)
+        object_store.upload_file(path, key)
+        new_stored = object_store.S3_PREFIX + key
+    else:
+        new_stored = str(path.relative_to(_settings_upload_dir()))
+
+    _drop_old_video(session_id, session.full_video_path, new_stored)
+    session.full_video_path = new_stored
     db.commit()
 
     return UploadResult(size_bytes=size)
+
+
+@router.post("/sessions/{session_id}/video/upload-url", response_model=VideoUploadUrl)
+def create_video_upload_url(
+    session_id: int,
+    body: VideoUploadUrlRequest,
+    db: DbSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """원본 영상을 올릴 곳을 알려준다.
+
+    STORAGE_BACKEND=s3 : 이 세션 경로(sessions/<id>/full_video.*)에만, 정해진 시간 동안 쓸 수 있는
+                         presigned PUT 주소를 준다. 브라우저는 영상을 API 서버를 거치지 않고 S3 에 바로 올린 뒤
+                         POST /video/complete 를 부른다.
+    STORAGE_BACKEND=local : mode="local" 만 돌려준다. 프론트는 예전처럼 POST /video 로 보낸다.
+    """
+    get_owned_session(db, session_id, user_id)
+    suffix = _video_suffix(body.filename)
+    if body.size_bytes is not None and body.size_bytes > _settings().max_video_bytes:
+        raise HTTPException(400, _too_large_message())
+
+    if not object_store.enabled():
+        return VideoUploadUrl(mode="local")
+
+    key = object_store.video_key(session_id, suffix)
+    url, headers = object_store.presign_put(key, suffix)
+    return VideoUploadUrl(mode="s3", url=url, key=key, headers=headers,
+                          expires_in=_settings().s3_upload_url_expire_sec)
+
+
+@router.post("/sessions/{session_id}/video/complete", response_model=UploadResult)
+def complete_video_upload(
+    session_id: int,
+    body: VideoUploadComplete,
+    background: BackgroundTasks,
+    db: DbSession = Depends(get_db),
+    user_id: int = Depends(get_current_user_id),
+):
+    """브라우저가 S3 에 다 올렸다고 알리면, S3 에 실제로 있는지 확인하고 세션에 등록한다.
+
+    키는 이 세션의 원본 영상 키만 받는다 — 다른 세션의 키로 등록해 남의 영상을 가로채지 못하게.
+    등록한 뒤 분석에 쓸 사본을 백그라운드에서 미리 받아 둔다 (분석 시작 때 기다리는 시간을 줄이려고).
+    """
+    session = get_owned_session(db, session_id, user_id)
+    if not object_store.enabled():
+        raise HTTPException(400, "S3 저장을 쓰지 않는 서버예요. POST /sessions/{id}/video 로 올려주세요.")
+    if not re.fullmatch(rf"sessions/{session_id}/full_video\.(webm|mp4|mov)", body.key):
+        raise HTTPException(400, "이 세션의 영상 키가 아니에요.")
+
+    size = object_store.head_size(body.key)
+    if size is None:
+        raise HTTPException(400, "영상이 아직 올라가지 않았어요. 다시 시도해주세요.")
+    if size > _settings().max_video_bytes:
+        object_store.delete_key(body.key)
+        raise HTTPException(400, _too_large_message())
+
+    new_stored = object_store.S3_PREFIX + body.key
+    # 같은 키로 다시 올렸을 수 있으니 예전 분석용 사본은 지운다.
+    cache = storage.session_dir(session_id) / Path(body.key).name
+    cache.unlink(missing_ok=True)
+    _drop_old_video(session_id, session.full_video_path, new_stored)
+    session.full_video_path = new_stored
+    db.commit()
+
+    background.add_task(object_store.prefetch, body.key, cache)
+    return UploadResult(size_bytes=size)
+
+
+def _video_suffix(filename: str | None) -> str:
+    suffix = Path(filename or "").suffix.lower() or ".webm"
+    if suffix not in ALLOWED_VIDEO_SUFFIXES:
+        raise HTTPException(400, f"지원하지 않는 영상 형식이에요 ({suffix}). mp4, mov, webm 파일만 올릴 수 있어요.")
+    return suffix
+
+
+def _too_large_message() -> str:
+    gb = _settings().max_video_bytes / 1024 ** 3
+    return f"영상이 너무 커요. {gb:g}GB 이하로 올려주세요."
+
+
+def _drop_old_video(session_id: int, old: str | None, new: str) -> None:
+    """원본 영상을 다른 이름으로 바꿔 등록할 때(예: webm → mp4) 예전 파일·객체를 지운다."""
+    if not old or old == new:
+        return
+    if object_store.is_s3_path(old):
+        key = object_store.key_of(old)
+        (storage.session_dir(session_id) / Path(key).name).unlink(missing_ok=True)
+        try:
+            object_store.delete_key(key)
+        except Exception:  # noqa: BLE001
+            logger.warning("예전 S3 영상을 지우지 못했습니다: %s", key, exc_info=True)
+    else:
+        (_settings_upload_dir() / old).unlink(missing_ok=True)
+
+
+def _local_video_or_400(session_id: int, stored: str) -> tuple[Path, float]:
+    try:
+        path, download_sec = storage.local_video(session_id, stored)
+    except FileNotFoundError:
+        raise HTTPException(400, f"full_video file missing: {stored}")
+    if not path.exists():
+        raise HTTPException(400, f"full_video file missing: {stored}")
+    return path, download_sec
 
 
 @router.post("/sessions/{session_id}/video/rotate", response_model=UploadResult)
@@ -211,7 +330,8 @@ def rotate_full_video(
         raise HTTPException(400, "전체 영상이 아직 저장되지 않았어요.")
 
     upload_dir = _settings_upload_dir()
-    src = upload_dir / session.full_video_path
+    old = session.full_video_path
+    src, _ = _local_video_or_400(session_id, old)
     dst = storage.full_video_path(session_id, ".mp4")
     tmp = dst.with_name("full_video_rotating.mp4")
     try:
@@ -223,7 +343,20 @@ def rotate_full_video(
     if src.resolve() != dst.resolve():
         src.unlink(missing_ok=True)
 
-    session.full_video_path = str(dst.relative_to(upload_dir))
+    if object_store.is_s3_path(old):
+        # 돌린 영상을 S3 원본으로 올린다. 로컬의 dst 는 분석용 사본으로 그대로 쓴다.
+        key = object_store.video_key(session_id, ".mp4")
+        object_store.upload_file(dst, key)
+        new_stored = object_store.S3_PREFIX + key
+        if object_store.key_of(old) != key:
+            try:
+                object_store.delete_key(object_store.key_of(old))
+            except Exception:  # noqa: BLE001
+                logger.warning("회전 전 S3 영상을 지우지 못했습니다: %s", old, exc_info=True)
+    else:
+        new_stored = str(dst.relative_to(upload_dir))
+
+    session.full_video_path = new_stored
     db.commit()
     return UploadResult(size_bytes=dst.stat().st_size)
 
@@ -278,6 +411,14 @@ def stream_video(
     if not session.full_video_path:
         raise HTTPException(404, "업로드된 영상이 없습니다.")
 
+    # S3 원본: 권한 확인은 여기서 끝났으니, 짧게 유효한 S3 주소로 넘긴다. 이후 Range 요청은 S3 가 처리한다.
+    # 키는 DB 값으로만 정하므로 아래 로컬 경로와 같은 원칙(클라이언트 입력을 쓰지 않음)을 지킨다.
+    if object_store.is_s3_path(session.full_video_path):
+        key = object_store.key_of(session.full_video_path)
+        name = _download_name(session, Path(key).suffix) if download else None
+        return RedirectResponse(object_store.presign_get(key, name), status_code=302,
+                                headers={"Cache-Control": "private, no-store"})
+
     upload_dir = _settings_upload_dir().resolve()
     path = (upload_dir / session.full_video_path).resolve()
     # DB 값이 어떤 경로로든 오염됐을 때를 대비한 이중 방어 — uploads/ 밖은 절대 안 준다.
@@ -287,12 +428,16 @@ def stream_video(
     # 촬영본은 webm, "영상 업로드하기"로 올린 파일은 mp4 등이라 확장자로 정한다.
     media_type = mimetypes.guess_type(path.name)[0] or "video/webm"
     if download:
-        # 파일 이름에 못 쓰는 글자는 _ 로 바꾼다 (한글은 그대로 — 응답에서 filename* 로 인코딩됨)
-        title = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", session.project.title).strip() or "podium"
-        filename = f"{title}_{session.session_no}회차{path.suffix}"
-        return FileResponse(path, media_type=media_type, filename=filename,
+        return FileResponse(path, media_type=media_type, filename=_download_name(session, path.suffix),
                             headers={"Cache-Control": "private, no-store"})
     return streaming.range_response(path, request, media_type=media_type)
+
+
+def _download_name(session: Session, suffix: str) -> str:
+    """다운로드 파일 이름 "폴더이름_N회차.확장자".
+    파일 이름에 못 쓰는 글자는 _ 로 바꾼다 (한글은 그대로 — 응답에서 filename* 로 인코딩됨)."""
+    title = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", session.project.title).strip() or "podium"
+    return f"{title}_{session.session_no}회차{suffix}"
 
 
 def _authorize_playback(
@@ -342,8 +487,9 @@ def end_session(
     if not chunks:
         if not session.full_video_path:
             raise HTTPException(400, "no chunks or video uploaded")
+        video, download_sec = _local_video_or_400(session_id, session.full_video_path)
         try:
-            extract_chunk_audio(upload_dir / session.full_video_path, full_audio)
+            extract_chunk_audio(video, full_audio)
         except FFmpegError:
             raise HTTPException(400, "영상에서 소리를 추출하지 못했어요. 소리가 있는 영상인지 확인해주세요.")
         session.status = "preprocessed"
@@ -354,6 +500,7 @@ def end_session(
             full_audio_path=str(full_audio.relative_to(upload_dir)),
             total_duration_sec=probe_duration(full_audio),
             chunk_count=0,
+            timings={"download_sec": round(download_sec, 2)},
         )
 
     # 실시간 촬영: 30초 청크마다 오디오를 뽑아서 이어붙인다.
@@ -433,9 +580,7 @@ def analyze_motion(
 
     if not session.full_video_path:
         raise HTTPException(400, "full_video not uploaded; POST /sessions/{id}/video first")
-    video_path = upload_dir / session.full_video_path
-    if not video_path.exists():
-        raise HTTPException(400, f"full_video file missing: {session.full_video_path}")
+    video_path, download_sec = _local_video_or_400(session_id, session.full_video_path)
 
     # ffprobe 가 webm duration 을 못 읽는 경우가 흔해 full_audio 길이를 폴백으로 넘긴다.
     full_audio = storage.full_audio_path(session_id)
@@ -444,17 +589,20 @@ def analyze_motion(
     # lazy import — opencv / google-genai 미설치 환경에서도 API 서버는 정상 기동.
     from app.pipeline import step2_chunking, step2_video_analysis
 
+    t0 = time.perf_counter()
     plan, chunk_paths = step2_chunking.plan_and_extract(
         video_path=video_path,
         out_dir=storage.session_dir(session_id) / "vlm_chunks",
         duration_fallback=duration_fallback,
     )
+    t1 = time.perf_counter()
 
     result = step2_video_analysis.run(
         session_id=session_id,
         chunk_paths=chunk_paths,
         output_dir=storage.session_dir(session_id),
     )
+    timings = _motion_timings(download_sec, t1 - t0, time.perf_counter() - t1)
 
     # 재분석 시 이전 회차 행이 남지 않도록 통째로 교체.
     db.query(VideoAnalysis).filter(VideoAnalysis.session_id == session_id).delete()
@@ -477,6 +625,7 @@ def analyze_motion(
 
     session.status = "analyzed"
     db.commit()
+    storage.release_local_video(session_id, session.full_video_path)
 
     return MotionAnalysisResult(
         session_id=session_id,
@@ -485,7 +634,15 @@ def analyze_motion(
         analyzed_count=len(vlm_items),
         covered_sec=round(sum(c.duration_sec for c in plan), 2),
         json_output_path=str((storage.session_dir(session_id) / "vlm_analysis.json").relative_to(upload_dir)),
+        timings=timings,
     )
+
+
+def _motion_timings(download_sec: float, extract_sec: float, vlm_sec: float) -> dict:
+    """동작 분석 세부 시간 — 관리자 화면 실행 기록(detail)에 남는다.
+    download_sec: S3 에서 원본 받기 (로컬 원본·이미 받아 둔 사본이면 0) / extract_sec: ffmpeg 청크 자르기 / vlm_sec: Gemini"""
+    return {"download_sec": round(download_sec, 2), "extract_sec": round(extract_sec, 2),
+            "vlm_sec": round(vlm_sec, 2)}
 
 
 # segment_analyses 중 영상에서 나오는 칸. segments 단계에선 영상 결과가 아직 없어 비어 있으므로
@@ -532,9 +689,7 @@ def analyze_motion_by_segment(
     upload_dir = _settings_upload_dir()
     if not session.full_video_path:
         raise HTTPException(400, "full_video not uploaded; POST /sessions/{id}/video first")
-    video_path = upload_dir / session.full_video_path
-    if not video_path.exists():
-        raise HTTPException(400, f"full_video file missing: {session.full_video_path}")
+    video_path, download_sec = _local_video_or_400(session_id, session.full_video_path)
 
     # lazy import — google-genai 미설치 환경에서도 API 서버는 정상 기동.
     from app.pipeline import step2_segment_chunking, step2_video_analysis, step4_aggregate
@@ -542,14 +697,17 @@ def analyze_motion_by_segment(
     segments = [{"segment_id": seg.segment_id, "t_start": seg.t_start, "t_end": seg.t_end}
                 for seg, _ in seg_rows]
     plan = step2_segment_chunking.plan_chunks(segments)
+    t0 = time.perf_counter()
     chunk_paths = step2_segment_chunking.extract_chunks(
         video_path, plan, storage.session_dir(session_id) / "vlm_chunks")
+    t1 = time.perf_counter()
 
     result = step2_video_analysis.run(
         session_id=session_id,
         chunk_paths=chunk_paths,
         output_dir=storage.session_dir(session_id),
     )
+    timings = _motion_timings(download_sec, t1 - t0, time.perf_counter() - t1)
 
     # 재분석 시 이전 회차 행이 남지 않도록 통째로 교체.
     db.query(VideoAnalysis).filter(VideoAnalysis.session_id == session_id).delete()
@@ -581,6 +739,8 @@ def analyze_motion_by_segment(
 
     # status 는 바꾸지 않는다 — segments 단계가 만든 "segmented" 를 그대로 둔다.
     db.commit()
+    # 영상을 쓰는 마지막 단계라 S3 원본의 분석용 사본은 여기서 지운다 (재분석하면 다시 받는다).
+    storage.release_local_video(session_id, session.full_video_path)
 
     return MotionAnalysisResult(
         session_id=session_id,
@@ -589,6 +749,7 @@ def analyze_motion_by_segment(
         analyzed_count=len(vlm_items),
         covered_sec=round(sum(c.duration_sec for c in plan), 2),
         json_output_path=str((storage.session_dir(session_id) / "vlm_analysis.json").relative_to(upload_dir)),
+        timings=timings,
     )
 
 

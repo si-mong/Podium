@@ -1,0 +1,16 @@
+{
+  "Rules": [
+    {
+      "ID": "abort-incomplete-multipart-1d",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "" },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 1 }
+    },
+    {
+      "ID": "videos-to-standard-ia-30d",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "sessions/" },
+      "Transitions": [{ "Days": 30, "StorageClass": "STANDARD_IA" }]
+    }
+  ]
+}
