@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     # 중간 파일(청크·오디오·VLM 청크)은 어느 쪽이든 upload_dir 에 둔다.
     storage_backend: str = "local"
     s3_bucket: str = ""
-    s3_region: str = "ap-northeast-2"
+    s3_region: str = "ap-southeast-2"
     # MinIO 같은 S3 호환 서버로 시험할 때만 채운다. 비우면 AWS S3.
     #   s3_endpoint_url        : 이 API 서버가 접속하는 주소 (예: http://minio:9000)
     #   s3_public_endpoint_url : 브라우저가 접속하는 주소 — presigned URL 의 호스트가 된다 (예: http://localhost:9000)

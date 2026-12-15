@@ -29,7 +29,7 @@
 
 ```bash
 BUCKET=podium-videos-<계정ID>
-REGION=ap-northeast-2
+REGION=ap-southeast-2   # EC2 와 같은 리전 (시드니)
 ```
 
 1. 버킷 만들기. 퍼블릭 접근 차단은 새 버킷의 기본값이라 그대로 둔다 (영상은 presigned URL 로만 열린다).
@@ -54,7 +54,7 @@ REGION=ap-northeast-2
      응답 홉 제한이 2 이상이어야 한다.
 
    ```bash
-   aws ec2 modify-instance-metadata-options --instance-id <인스턴스ID> \
+   aws ec2 modify-instance-metadata-options --region $REGION --instance-id <인스턴스ID> \
      --http-tokens required --http-put-response-hop-limit 2
    ```
 
@@ -63,8 +63,11 @@ REGION=ap-northeast-2
    ```
    STORAGE_BACKEND=s3
    S3_BUCKET=podium-videos-<계정ID>
-   S3_REGION=ap-northeast-2
+   S3_REGION=ap-southeast-2
    ```
+
+   `S3_REGION` 이 버킷 리전과 다르면 presigned URL 서명이 맞지 않아 업로드가 실패한다.
+   boto3 가 새로 들어갔으므로 이미지를 다시 빌드한다 (`docker compose -f docker-compose.prod.yml up -d --build`).
 
 5. 확인
    - 촬영 1회 → 관리자 화면 실행 기록에서 동작 분석 `download_sec`·`extract_sec`·`vlm_sec` 확인
@@ -97,7 +100,7 @@ S3_PUBLIC_ENDPOINT_URL=http://localhost:9000
 boto3 는 `.env` 가 아니라 환경 변수에서 키를 읽으므로 API 를 띄우는 셸에서
 `export AWS_ACCESS_KEY_ID=podium AWS_SECRET_ACCESS_KEY=podium-dev-secret` 를 먼저 한다.
 
-## 비용 메모 (서울 리전)
+## 비용 메모 (시드니 리전)
 
 - 지금 규모(영상 약 1.4GB)에서는 보관 비용이 월 몇 센트라 Standard 와 Standard-IA 차이가 거의 없다.
   IA 로 옮기는 이유는 "지난 회차 영상은 거의 다시 열지 않는다"는 접근 패턴에 맞추려는 것이다.
