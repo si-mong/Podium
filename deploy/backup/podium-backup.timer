@@ -1,0 +1,12 @@
+# 매일 새벽 4시(한국 시간)에 podium-backup.service 를 실행한다 → RPO 최대 24시간.
+[Unit]
+Description=Run Podium DB backup and restore verification daily
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Asia/Seoul
+# 서버가 꺼져 있어 놓친 실행은 켜진 뒤 바로 한 번 실행한다
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

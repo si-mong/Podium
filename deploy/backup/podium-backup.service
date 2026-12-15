@@ -1,0 +1,18 @@
+# Podium DB 백업 → 임시 DB 복원 → 검증 (한 번 실행하고 끝나는 작업)
+# 설치·확인 방법은 deploy/backup/README.md 참고.
+# User 와 경로는 서버에 맞게 고친다 (기본: ubuntu 사용자, ~/Podium 에 clone).
+[Unit]
+Description=Podium DB backup and restore verification
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=docker
+WorkingDirectory=/home/ubuntu/Podium
+ExecStart=/usr/bin/python3 deploy/backup/backup_verify.py --backup-dir /var/backups/podium
+# 백업이 서비스 응답을 밀어내지 않게 CPU·디스크 우선순위를 낮춘다
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
