@@ -42,7 +42,7 @@
 
 | 영역 | 분석 항목 |
 |---|---|
-| 🗣️ **음성** | 발화 속도(WPM) · 무음 구간 · 필러 단어 ("음", "어") |
+| 🗣️ **음성** | 발화 속도(분당 음절) · 무음 구간 · 필러 단어 ("음", "어") |
 | 📝 **언어** | STT 기반 문장 분리 · 의미 단위 구간 분리 |
 | 👁️ **시선·자세** | 카메라 응시율 · 자세 안정성 |
 | 🤲 **제스처** | 손동작 활용도 · 불필요한 반복 동작 |
@@ -113,6 +113,37 @@
 <p align="center">
   <img src="./docs/images/ai-pipeline.png" alt="AI 분석 파이프라인: 발표 영상 → 음성 분석(SeloWhisper STT) → 구간 분리(GPT-4.1) → 동작 분석(Gemini VLM) → AI 피드백(GPT-4.1)" width="100%"/>
 </p>
+
+---
+
+## 왜 이 지표를 측정하나요?
+
+Podium 은 발표를 점수로 채점하지 않고, 필러·멈춤·제스처처럼 **관찰할 수 있는 행동**만 셉니다. 어떤 행동을 셀지는 아래 연구들과 같은 방향으로 골랐습니다. 지적 기준값(필러 3회, 3초 멈춤 등)은 논문에서 가져온 값이 아니라 실제 발표 녹음으로 측정하고 조정한 값입니다.
+
+| 지표 | 측정하는 이유 |
+|---|---|
+| 🗣️ **필러** ("음", "어") | 듣는 사람은 "음"을 불안이나 준비 부족의 신호로 여기는 경향이 있었고 [2], 대본 없는 발화에서도 필러는 화자를 덜 준비되고 덜 확신하는 사람으로 보이게 했습니다 [3]. 영어 합성 음성 실험에서는 필러·속도·음높이 중 필러가 "자신감 있게 들리는 정도"에 가장 큰 영향을 줬습니다 [4]. 본인은 알아채기 어려워서 자동으로 세어 위치와 함께 보여 줍니다. |
+| 🗣️ **긴 멈춤** | 무음이 필러보다 나쁜 인상을 준 연구도 있습니다 [2]. 짧은 쉼은 지적하지 않고, 긴 멈춤이 반복될 때만 짚습니다. |
+| 🗣️ **발화 속도** | 한국어 발화 속도 연구는 휴지를 포함한 말 속도와 휴지를 뺀 조음 속도를 구분합니다 [7]. Podium 도 두 가지를 따로 계산하고, 어절 대신 분당 음절로 셉니다. |
+| 🤲 **얼굴 만지기 · 물건 만지작거리기** | 자기 몸이나 물건을 만지는 동작(적응자, adaptor)은 각성·불안 같은 내적 상태를 드러내고 [5], 대화 중 자기 접촉이 잦을수록 상태 불안이 높았습니다 [6]. |
+| 🤲 **팔짱** | 발표 중 팔을 교차하거나 포개는 동작을 부적절한 행동으로 보는 연구가 있어 [8] "닫힌 자세"로 분류합니다. |
+| 🤲 **설명 제스처** | 말의 내용을 보여 주는 제스처(illustrator)라 [5] 긍정으로 분류합니다. 다만 많고 적음은 사람마다 다른 발표 스타일이라 지적하지 않습니다. |
+| 👁️ **시선 · 자세 · 위치 이동** | 발표 전문가들이 꼽은 비언어 행동의 7개 영역(자세·제스처·표정·시선·무대 활용·목소리 등)에 해당합니다 [1]. 표정은 측정하지 않습니다. |
+
+### 남과 비교하기보다 지난 회차의 나와 비교합니다
+
+다른 사람과의 순위 대신, 같은 발표의 이전 회차와 지표를 나란히 놓고 지난번 개선점이 해결됐는지(해결됨 · 좋아짐 · 여전함 · 새로 생김) 보여 줍니다. 좋아짐·나빠짐 판정도 코드가 계산합니다.
+
+### 참고문헌
+
+1. Schneider, J., Börner, D., van Rosmalen, P., & Specht, M. (2017). Presentation Trainer: What experts and computers can tell about your nonverbal communication. *Journal of Computer Assisted Learning, 33*(2), 164–177. https://eric.ed.gov/?id=EJ1132244
+2. Christenfeld, N. (1995). Does it hurt to say um? *Journal of Nonverbal Behavior, 19*, 171–186. https://doi.org/10.1007/BF02175503
+3. Lee, J. H. N., & Papafragou, A. (2026). Disfluency in spontaneous speech: Social attribution and behavioral consequences. *Proceedings of the Annual Meeting of the Cognitive Science Society, 48*. https://escholarship.org/uc/item/8579j2fh
+4. Kirkland, A., Lameris, H., Székely, É., & Gustafson, J. (2022). Where's the uh, hesitation? The interplay between filled pause location, speech rate and fundamental frequency in perception of confidence. *Interspeech 2022*. https://www.speech.kth.se/stance/papers/kirkland22_interspeech.pdf
+5. Andersen, P. A. (1999). *Nonverbal communication: Forms and functions*. Mayfield.
+6. Pang, H. T., Canarslan, F., & Chu, M. (2022). Individual differences in conversational self-touch frequency correlate with state anxiety. *Journal of Nonverbal Behavior, 46*(3), 299–319. https://doi.org/10.1007/s10919-022-00402-9
+7. 이나라, 신지영, 유도영, 김경화 (2017). 한국어 발화 속도의 지역, 성별, 세대에 따른 특징 연구. *말소리와 음성과학, 9*(1), 27–39. https://doi.org/10.13064/KSSS.2017.9.1.027
+8. Zhou, H., Fujimoto, Y., Kanbara, M., & Kato, H. (2021). Virtual reality as a reflection technique for public speaking training. *Applied Sciences, 11*(9), 3988. https://doi.org/10.3390/app11093988
 
 ---
 
