@@ -23,3 +23,6 @@ openai==3.24.0  # 1.54.4 는 httpx 0.28 과 충돌 (proxies 에러). 3.24.0 은 
 
 # devtools — STEP 5 테스트 페이지가 본 API 서버(:8000)를 중계 호출할 때 사용
 httpx==0.28.1
+
+# 원본 영상 S3 저장 (STORAGE_BACKEND=s3) — app/services/object_store.py
+boto3==1.45.0

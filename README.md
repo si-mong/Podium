@@ -273,6 +273,7 @@ Podium 은 아래 오픈소스와 외부 서비스를 사용합니다. 각 구�
 | [FFmpeg](https://ffmpeg.org) | 오디오 추출·영상 자르기·회전 (별도 프로그램으로 호출) | LGPL-2.1+ / GPL-2.0+ (빌드에 따라) |
 | [openai-python](https://github.com/openai/openai-python) · [google-genai](https://github.com/googleapis/python-genai) · [Modal](https://github.com/modal-labs/modal-client) | 외부 API SDK | Apache-2.0 |
 | [httpx](https://github.com/encode/httpx) · [Requests](https://github.com/psf/requests) | HTTP 클라이언트 | BSD-3-Clause · Apache-2.0 |
+| [boto3](https://github.com/boto/boto3) | 원본 영상 S3 저장 | Apache-2.0 |
 
 **Frontend**
 
@@ -291,7 +292,8 @@ Podium 은 아래 오픈소스와 외부 서비스를 사용합니다. 각 구�
 |---|---|---|
 | [PostgreSQL](https://www.postgresql.org) | 데이터베이스 | PostgreSQL License |
 | [Caddy](https://github.com/caddyserver/caddy) | 웹 서버 · 자동 HTTPS | Apache-2.0 |
+| [RustFS](https://github.com/rustfs/rustfs) | 로컬 개발용 S3 호환 저장소 | Apache-2.0 |
 
 </details>
 
-**외부 API** — OpenAI(GPT-4.1), Google Gemini, Modal, Google 로그인은 오픈소스가 아니라 각 서비스의 이용약관에 따라 사용합니다.
+**외부 API** — OpenAI(GPT-4.1), Google Gemini, Modal, Google 로그인, AWS S3는 오픈소스가 아니라 각 서비스의 이용약관에 따라 사용합니다.

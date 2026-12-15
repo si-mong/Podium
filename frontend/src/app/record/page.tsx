@@ -7,6 +7,7 @@ import { ArrowLeft, Camera, SwitchCamera, Circle, Square, Sparkles, Loader2, Ale
 // API 호출은 apiFetch (로그인 토큰 자동 첨부, 만료 시 자동 갱신) — frontend/src/utils/api.ts
 import { apiFetch } from "@/utils/api";
 import { runAnalysis } from "@/utils/analysis";
+import { uploadVideo } from "@/utils/videoUpload";
 import { isLoggedIn } from "@/utils/auth";
 import { startBackgroundBlur, BlurredCamera } from "./backgroundBlur";
 import OrientationCheck from "./OrientationCheck";
@@ -234,14 +235,10 @@ function RecordPage() {
   };
 
   const uploadFullVideo = (blob: Blob) => {
-    const fd = new FormData();
-    // 백엔드가 파일 이름의 확장자로 저장 형식을 정한다 (iPhone 은 mp4)
-    fd.append("file", blob, `full_video${extOf(blob.type)}`);
     setRecordedUrl(URL.createObjectURL(blob));
-    return apiFetch(`/sessions/${sessionIdRef.current}/video`, {
-      method: "POST",
-      body: fd,
-    }).catch(() => log("영상 파일을 저장하는 중 문제가 있었어요.", "warn"));
+    // 백엔드가 파일 이름의 확장자로 저장 형식을 정한다 (iPhone 은 mp4)
+    return uploadVideo(sessionIdRef.current!, blob, `full_video${extOf(blob.type)}`)
+      .catch(() => log("영상 파일을 저장하는 중 문제가 있었어요.", "warn"));
   };
 
   const startRecorderForChunk = () => {
@@ -550,11 +547,7 @@ function RecordPage() {
       sessionIdRef.current = session.session_id;
 
       log("영상을 올리고 있어요... (파일이 크면 몇 분 걸릴 수 있어요)");
-      const fd = new FormData();
-      fd.append("file", selectedFile, selectedFile.name); // 백엔드가 파일 이름의 확장자로 저장 형식을 정한다
-      const upRes = await apiFetch(`/sessions/${session.session_id}/video`, { method: "POST", body: fd });
-      const upData = await upRes.json().catch(() => ({}));
-      if (!upRes.ok) throw new Error(upData.detail || "영상을 올리지 못했어요.");
+      await uploadVideo(session.session_id, selectedFile, selectedFile.name);
       log("영상 업로드를 마쳤어요.", "success");
 
       log("영상을 분석할 수 있게 준비하고 있어요...");

@@ -46,12 +46,35 @@ class UploadResult(BaseModel):
     size_bytes: int
 
 
+class VideoUploadUrlRequest(BaseModel):
+    filename: str             # 확장자로 저장 형식을 정한다 (.webm/.mp4/.mov)
+    size_bytes: Optional[int] = None
+
+
+class VideoUploadUrl(BaseModel):
+    """원본 영상을 어디로 올릴지.
+
+    mode="s3"    : `url` 로 PUT (헤더 `headers` 그대로) → POST /video/complete {key}
+    mode="local" : 지금처럼 POST /sessions/{id}/video 에 파일을 보낸다 (STORAGE_BACKEND=local)
+    """
+    mode: str
+    url: Optional[str] = None
+    key: Optional[str] = None
+    headers: dict[str, str] = {}
+    expires_in: Optional[int] = None
+
+
+class VideoUploadComplete(BaseModel):
+    key: str
+
+
 class PreprocessResult(BaseModel):
     session_id: int
     status: str
     full_audio_path: str
     total_duration_sec: Optional[float]
     chunk_count: int
+    timings: dict | None = None     # 세부 시간 (S3 에서 영상 받기 등)
 
 
 class SegmentItem(BaseModel):
@@ -166,3 +189,4 @@ class MotionAnalysisResult(BaseModel):
     analyzed_count: int
     covered_sec: float    # VLM 이 실제로 본 총 길이 — 절감률 확인용
     json_output_path: str
+    timings: dict | None = None     # 세부 시간 (S3 받기 / 청크 자르기 / Gemini)
